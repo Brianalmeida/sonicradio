@@ -28,6 +28,9 @@ import (
 )
 
 const (
+	minWidth           = 76
+	minHeight          = 16
+
 	// view messages, nweline is important to sync with list no items view
 	loadingMsg          = "\n  Fetching stations... \n"
 	noFavoritesAddedMsg = "\n  No favorite stations added.\n"
@@ -132,6 +135,11 @@ func pollMetadata(m *Model, progr *tea.Program) {
 	go progr.Send(msg)
 }
 
+type finalResizeMsg struct {
+	id  uint64
+	msg tea.WindowSizeMsg
+}
+
 type Model struct {
 	Progr *tea.Program
 
@@ -162,6 +170,7 @@ type Model struct {
 
 	nowPlaying     *nowPlayingModel
 	icyCancel      context.CancelFunc
+	resizeID       uint64
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -207,43 +216,88 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// messages that need to reach all tabs
 	//
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.totHeight = msg.Height
-		header := m.headerView(msg.Width)
-		m.headerHeight = lipgloss.Height(header)
-		var cmds []tea.Cmd
-
-		h, v := m.style.DocStyle.GetFrameSize()
-		usableWidth := msg.Width - h
-		
-		listWidth := usableWidth / 2
-		nowPlayingWidth := usableWidth - listWidth
-
-		m.listWidth = listWidth + h
-		m.nowPlaying.width = nowPlayingWidth
-		// Subtract headerHeight, DocStyle vertical padding (v), AND the 2-line separator
-		m.nowPlaying.height = msg.Height - m.headerHeight - v - 2
-
-		tabSizeMsg := tea.WindowSizeMsg{
-			Width:  m.listWidth,
-			Height: msg.Height - 2, // Account for separator lines
-		}
-
 		if !m.ready {
+			m.width = msg.Width
+			m.totHeight = msg.Height
+			header := m.headerView(msg.Width)
+			m.headerHeight = lipgloss.Height(header)
+			var cmds []tea.Cmd
+
+			h, v := m.style.DocStyle.GetFrameSize()
+			usableWidth := max(0, msg.Width - h)
+			
+			var listWidth int
+			var nowPlayingWidth int
+			if msg.Width < 76 {
+				listWidth = usableWidth
+				nowPlayingWidth = 0
+			} else {
+				listWidth = usableWidth / 2
+				nowPlayingWidth = max(0, usableWidth - listWidth)
+			}
+
+			m.listWidth = listWidth + h
+			m.nowPlaying.width = nowPlayingWidth
+			// Subtract headerHeight, DocStyle vertical padding (v), AND the 2-line separator
+			m.nowPlaying.height = max(1, msg.Height - m.headerHeight - v - 2)
+
 			m.ready = true
 			for i := range m.tabs {
 				tcmd := m.tabs[i].Init(m)
 				cmds = append(cmds, tcmd)
 			}
 			cmds = append(cmds, m.nowPlaying.Init())
-		} else {
-			for i := range m.tabs {
-				newTab, tcmd := m.tabs[i].Update(m, tabSizeMsg)
-				m.tabs[i] = newTab
-				cmds = append(cmds, tcmd)
-			}
+			_, ncmd := m.nowPlaying.Update(msg)
+			cmds = append(cmds, ncmd)
+			return m, tea.Batch(cmds...)
 		}
-		_, ncmd := m.nowPlaying.Update(msg)
+
+		m.resizeID++
+		id := m.resizeID
+		return m, func() tea.Msg {
+			time.Sleep(100 * time.Millisecond)
+			return finalResizeMsg{id: id, msg: msg}
+		}
+
+	case finalResizeMsg:
+		if msg.id != m.resizeID {
+			return m, nil
+		}
+		m.width = msg.msg.Width
+		m.totHeight = msg.msg.Height
+		header := m.headerView(msg.msg.Width)
+		m.headerHeight = lipgloss.Height(header)
+		var cmds []tea.Cmd
+
+		h, v := m.style.DocStyle.GetFrameSize()
+		usableWidth := max(0, msg.msg.Width - h)
+		
+		var listWidth int
+		var nowPlayingWidth int
+		if msg.msg.Width < 76 {
+			listWidth = usableWidth
+			nowPlayingWidth = 0
+		} else {
+			listWidth = usableWidth / 2
+			nowPlayingWidth = max(0, usableWidth - listWidth)
+		}
+
+		m.listWidth = listWidth + h
+		m.nowPlaying.width = nowPlayingWidth
+		// Subtract headerHeight, DocStyle vertical padding (v), AND the 2-line separator
+		m.nowPlaying.height = max(1, msg.msg.Height - m.headerHeight - v - 2)
+
+		tabSizeMsg := tea.WindowSizeMsg{
+			Width:  m.listWidth,
+			Height: max(1, msg.msg.Height - 2), // Account for separator lines
+		}
+
+		for i := range m.tabs {
+			newTab, tcmd := m.tabs[i].Update(m, tabSizeMsg)
+			m.tabs[i] = newTab
+			cmds = append(cmds, tcmd)
+		}
+		_, ncmd := m.nowPlaying.Update(tea.WindowSizeMsg(msg.msg))
 		cmds = append(cmds, ncmd)
 		return m, tea.Batch(cmds...)
 
@@ -629,15 +683,27 @@ func (m Model) View() string {
 		return loadingMsg
 	}
 
+	if m.width < 25 || m.totHeight < 10 {
+		msg := fmt.Sprintf("Terminal too small (%dx%d)", m.width, m.totHeight)
+		return lipgloss.Place(m.width, m.totHeight, lipgloss.Center, lipgloss.Center,
+			m.style.BaseBold.Render(msg),
+		)
+	}
+
 	var doc strings.Builder
 	header := m.headerView(m.width)
 	doc.WriteString(header)
 	doc.WriteString("\n\n")
 
 	tabView := m.tabs[m.activeTabIdx].View()
-	npView := m.nowPlaying.View()
 
-	body := lipgloss.JoinHorizontal(lipgloss.Top, tabView, npView)
+	var body string
+	if m.width < 76 {
+		body = tabView
+	} else {
+		npView := m.nowPlaying.View()
+		body = lipgloss.JoinHorizontal(lipgloss.Top, tabView, npView)
+	}
 	doc.WriteString(body)
 
 	return m.style.DocStyle.MaxHeight(m.totHeight).Render(doc.String())

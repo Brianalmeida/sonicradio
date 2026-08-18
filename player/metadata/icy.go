@@ -17,6 +17,9 @@ type IcyMetadata struct {
 	StreamUrl   string
 }
 
+// ErrNoIcySupport is returned when a station does not support ICY metadata.
+var ErrNoIcySupport = errors.New("no ICY metadata supported by station")
+
 // FetchIcyMetadata connects to the given URL and attempts to read ICY metadata.
 // It returns a channel that emits metadata updates.
 func FetchIcyMetadata(ctx context.Context, url string) (<-chan IcyMetadata, error) {
@@ -57,7 +60,7 @@ func FetchIcyMetadata(ctx context.Context, url string) (<-chan IcyMetadata, erro
 					}
 
 					if metaint <= 0 {
-						return fmt.Errorf("no ICY metadata supported by station")
+						return ErrNoIcySupport
 					}
 
 					// Successfully connected, reset backoff
@@ -122,7 +125,7 @@ func FetchIcyMetadata(ctx context.Context, url string) (<-chan IcyMetadata, erro
 				}()
 
 				if err != nil {
-					if errors.Is(err, context.Canceled) {
+					if errors.Is(err, context.Canceled) || errors.Is(err, ErrNoIcySupport) {
 						return
 					}
 					// Apply exponential backoff before reconnecting

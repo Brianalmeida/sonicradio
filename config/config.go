@@ -26,7 +26,7 @@ const (
 	APIReqTimeout     = 10 * time.Second
 	MpvIpcConnTimeout = 10 * time.Second
 	MpdConnTimeout    = 10 * time.Second
-	VlcConnTimeout    = 10 * time.Millisecond
+	VlcConnTimeout    = 20 * time.Millisecond
 
 	VolumeStep  = 5
 	SeekStepSec = 10

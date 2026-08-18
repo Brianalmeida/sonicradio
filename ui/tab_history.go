@@ -220,7 +220,7 @@ func (t *historyTab) Update(m *Model, msg tea.Msg) (uiTab, tea.Cmd) {
 
 	case tea.WindowSizeMsg:
 		h, v := t.style.DocStyle.GetFrameSize()
-		t.list.SetSize(msg.Width-h, msg.Height-m.headerHeight-v)
+		t.list.SetSize(max(1, msg.Width-h), max(1, msg.Height-m.headerHeight-v))
 
 	case tea.KeyMsg:
 		if t.IsFiltering() {

@@ -347,6 +347,9 @@ func (m *Mpd) doCmd(cmd string) (string, error) {
 		l := scanner.Text()
 		res.WriteString(l)
 		res.WriteString("\n")
+		if l == "OK" || strings.HasPrefix(l, "ACK ") || strings.HasPrefix(l, "OK MPD ") {
+			break
+		}
 		m.conn.SetDeadline(time.Now().Add(config.VlcConnTimeout))
 	}
 	if err := scanner.Err(); err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {

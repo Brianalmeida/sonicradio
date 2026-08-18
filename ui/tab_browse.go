@@ -80,7 +80,7 @@ func (t *browseTab) Update(m *Model, msg tea.Msg) (uiTab, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		h, v := t.style.DocStyle.GetFrameSize()
-		t.list.SetSize(msg.Width-h, msg.Height-m.headerHeight-v)
+		t.list.SetSize(max(1, msg.Width-h), max(1, msg.Height-m.headerHeight-v))
 
 	case topStationsRespMsg:
 		m.updateStatus(string(msg.statusMsg))

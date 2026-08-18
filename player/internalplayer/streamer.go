@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gopxl/beep/v2"
@@ -57,6 +58,10 @@ type bufferedStreamer struct {
 	format       beep.Format           // used for getPositionSeconds
 	ctrl         *beep.Ctrl            // used for togglePause
 	volume       *effects.Volume
+
+	buffering   bool
+	threshold   int
+	decoderDone int32 // 0 or 1, accessed atomically
 }
 
 func newBufferedStreamer(
@@ -141,6 +146,9 @@ func newBufferedStreamer(
 	}
 	slog.Info("", "sampleRate", bs.format.SampleRate)
 
+	bs.threshold = bs.format.SampleRate.N(500 * time.Millisecond)
+	bs.buffering = true
+
 	bs.wg.Add(1)
 	go func() {
 		<-ctx.Done()
@@ -173,6 +181,7 @@ func newBufferedStreamer(
 func (bs *bufferedStreamer) readDecodedSamples(ctx context.Context) {
 	log := slog.With("method", "readDecodedSamples", "url", bs.url)
 	defer func() {
+		atomic.StoreInt32(&bs.decoderDone, 1)
 		close(bs.ch)
 		bs.wg.Done()
 		log.Info("===  CANCEL 2 (bs.wCh closed) ===")
@@ -240,13 +249,38 @@ func (bs *bufferedStreamer) Stream(samples [][2]float64) (n int, ok bool) {
 	}
 
 	// fill remaining from decoded channel
-	for i < len(samples) {
-		val, more := <-bs.ch
-		if !more {
-			return i, i > 0
+	if bs.buffering {
+		if len(bs.ch) >= bs.threshold || atomic.LoadInt32(&bs.decoderDone) == 1 {
+			bs.buffering = false
+		} else {
+			for i < len(samples) {
+				samples[i] = [2]float64{0, 0}
+				i++
+			}
+			return len(samples), true
 		}
-		samples[i] = val
-		i++
+	}
+
+	for i < len(samples) {
+		select {
+		case val, more := <-bs.ch:
+			if !more {
+				return i, i > 0
+			}
+			samples[i] = val
+			i++
+		default:
+			if atomic.LoadInt32(&bs.decoderDone) == 0 {
+				bs.buffering = true
+				for i < len(samples) {
+					samples[i] = [2]float64{0, 0}
+					i++
+				}
+				return len(samples), true
+			} else {
+				return i, i > 0
+			}
+		}
 	}
 
 	return len(samples), len(samples) > 0
@@ -419,6 +453,7 @@ func openStream(
 		return
 	}
 	req.Header.Set("Icy-MetaData", "1")
+	req.Header.Set("User-Agent", "SonicRadio/0.8")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		return
@@ -456,10 +491,14 @@ func readStream(
 ) {
 	log := slog.With("caller", "readStream", "url", url)
 	log.Info("start")
+
+	currRespBody := respBody
 	defer func() {
-		err := respBody.Close()
-		log.Info(fmt.Sprintf("http response body close err: %#v", err))
-		err = wc.Close()
+		if currRespBody != nil {
+			err := currRespBody.Close()
+			log.Info(fmt.Sprintf("http response body close err: %#v", err))
+		}
+		err := wc.Close()
 		log.Info(fmt.Sprintf("audio pipe writer body close err: %#v", err))
 		close(titleCh)
 		wg.Done()
@@ -470,7 +509,11 @@ func readStream(
 	if chunkByteSize == 0 {
 		chunkByteSize = networkReadSize
 	}
-	bufReader := bufio.NewReader(respBody)
+	bufReader := bufio.NewReader(currRespBody)
+
+	retries := 0
+	const maxRetries = 5
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -481,15 +524,56 @@ func readStream(
 			_, err := io.CopyN(wc, bufReader, chunkByteSize)
 			if err != nil {
 				log.Error(fmt.Sprintf("read from stream audio data err: %v", err.Error()))
+				if retries < maxRetries {
+					retries++
+					log.Info(fmt.Sprintf("reconnecting stream, attempt %d/%d", retries, maxRetries))
+					_ = currRespBody.Close()
+					time.Sleep(time.Duration(retries) * 500 * time.Millisecond) // backoff
+
+					resp, newMetaInfo, rerr := openStream(ctx, url)
+					if rerr == nil {
+						currRespBody = resp.Body
+						bufReader = bufio.NewReader(currRespBody)
+						metaInt = int64(newMetaInfo.Metaint)
+						chunkByteSize = metaInt
+						if chunkByteSize == 0 {
+							chunkByteSize = networkReadSize
+						}
+						log.Info("stream reconnected successfully")
+						continue
+					}
+					log.Error(fmt.Sprintf("stream reconnection failed: %v", rerr))
+				}
 				return
 			}
 			if metaInt == 0 {
+				retries = 0
 				continue
 			}
 
 			metaLenByte, err := bufReader.ReadByte()
 			if err != nil {
 				log.Error(fmt.Sprintf("read from stream metadata length err: %v", err.Error()))
+				if retries < maxRetries {
+					retries++
+					log.Info(fmt.Sprintf("reconnecting stream (metadata err), attempt %d/%d", retries, maxRetries))
+					_ = currRespBody.Close()
+					time.Sleep(time.Duration(retries) * 500 * time.Millisecond)
+
+					resp, newMetaInfo, rerr := openStream(ctx, url)
+					if rerr == nil {
+						currRespBody = resp.Body
+						bufReader = bufio.NewReader(currRespBody)
+						metaInt = int64(newMetaInfo.Metaint)
+						chunkByteSize = metaInt
+						if chunkByteSize == 0 {
+							chunkByteSize = networkReadSize
+						}
+						log.Info("stream reconnected successfully")
+						continue
+					}
+					log.Error(fmt.Sprintf("stream reconnection failed: %v", rerr))
+				}
 				return
 			}
 			metaLen := int(metaLenByte) * 16
@@ -498,6 +582,26 @@ func readStream(
 				n, err := io.ReadFull(bufReader, metaData)
 				if err != nil {
 					log.Error(fmt.Sprintf("read from stream metadata content err: %v", err.Error()))
+					if retries < maxRetries {
+						retries++
+						log.Info(fmt.Sprintf("reconnecting stream (metadata content err), attempt %d/%d", retries, maxRetries))
+						_ = currRespBody.Close()
+						time.Sleep(time.Duration(retries) * 500 * time.Millisecond)
+
+						resp, newMetaInfo, rerr := openStream(ctx, url)
+						if rerr == nil {
+							currRespBody = resp.Body
+							bufReader = bufio.NewReader(currRespBody)
+							metaInt = int64(newMetaInfo.Metaint)
+							chunkByteSize = metaInt
+							if chunkByteSize == 0 {
+								chunkByteSize = networkReadSize
+							}
+							log.Info("stream reconnected successfully")
+							continue
+						}
+						log.Error(fmt.Sprintf("stream reconnection failed: %v", rerr))
+					}
 					return
 				}
 				log.Info(fmt.Sprintf("read %d metdata bytes", n))
@@ -515,6 +619,8 @@ func readStream(
 					}
 				}
 			}
+			// Reset retries count on successful metadata read
+			retries = 0
 		}
 	}
 }
