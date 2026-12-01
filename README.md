@@ -116,7 +116,7 @@ Sonicradio is licensed under the [MIT License](LICENSE).
 
 ### **Audio & Multimedia**
 *   **`beep`**: For audio playback and processing.
-*   **`image2ascii`**: Used to convert station artwork or images into ASCII art for the terminal.
+*   **`Braille Dither Renderer`**: Native Unicode Braille rendering (`nfnt/resize`, `go-colorful`) for high-detail terminal station artwork and album covers.
 *   **`oto`**: Low-level library for playing sound across multiple platforms.
 *   **`go-mp3`** & **`oggvorbis`**: Decoders for MP3 and OGG audio formats.
 

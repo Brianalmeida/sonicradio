@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	version = "0.8.18"
+	version = "0.8.19"
 
 	cpuProfile  = flag.String("cpuprofile", "", "-cpuprofile=<filename>")
 	memProfile  = flag.String("memprofile", "", "-memprofile=<filename>")
